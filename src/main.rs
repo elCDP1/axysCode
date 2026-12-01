@@ -8,6 +8,7 @@ mod ui;
 use anyhow::Result;
 use crossterm::{
     cursor::Show,
+    event::{DisableMouseCapture, EnableMouseCapture},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
@@ -28,7 +29,8 @@ impl TerminalGuard {
         // If this second step fails, the guard never gets constructed and
         // its Drop wouldn't run — so if anything goes wrong here, we undo
         // the raw mode by hand before propagating the error.
-        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen) {
+        if let Err(e) = execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture) {
+            let _ = execute!(io::stdout(), LeaveAlternateScreen);
             let _ = disable_raw_mode();
             return Err(e.into());
         }
@@ -42,7 +44,12 @@ impl Drop for TerminalGuard {
         // this point: the most reasonable thing is to try and continue; there
         // is no better "error handling" possible.
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+        let _ = execute!(
+            io::stdout(),
+            DisableMouseCapture,
+            LeaveAlternateScreen,
+            Show
+        );
     }
 }
 

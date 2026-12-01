@@ -4,8 +4,10 @@ use crate::{
     fs_ops,
 };
 use anyhow::Result;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use tui_textarea::{CursorMove, Input, Key};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+use std::time::{Duration, Instant};
+use tui_textarea::CursorMove;
 
 /// Returns `true` to signal the app should close.
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
@@ -29,6 +31,340 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
             Focus::Editor => handle_editor(app, key),
         },
     }
+}
+
+pub fn sync_viewport_for_screen(app: &mut App, screen: Rect) {
+    let areas = crate::ui::areas(screen, app.editor.is_open());
+    if let Some(editor_area) = areas.editor {
+        let text_area = crate::ui::editor_text_area(editor_area, app.mode == AppMode::Search);
+        sync_editor_viewport(app, text_area);
+    }
+}
+
+pub fn handle_mouse(app: &mut App, mouse: MouseEvent, screen: Rect) -> Result<()> {
+    if !matches!(app.mode, AppMode::Normal | AppMode::Search) {
+        return Ok(());
+    }
+    app.status_msg = None;
+    let areas = crate::ui::areas(screen, app.editor.is_open());
+    if let Some(editor_area) = areas.editor {
+        if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+            && contains(areas.footer, mouse.column, mouse.row)
+            && mouse.column >= editor_area.x
+            && mouse.column < editor_area.x.saturating_add(editor_area.width)
+        {
+            app.focus = Focus::Editor;
+            if let Some(action) = toolbar_action(
+                mouse.row.saturating_sub(areas.footer.y),
+                mouse.column.saturating_sub(editor_area.x) as usize,
+            ) {
+                run_toolbar_action(app, action);
+            }
+            return Ok(());
+        }
+        let text_area = crate::ui::editor_text_area(editor_area, app.mode == AppMode::Search);
+        let is_drag =
+            app.mouse_dragging && matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left));
+        if contains(text_area, mouse.column, mouse.row) || is_drag {
+            app.focus = Focus::Editor;
+            match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some((row, col)) =
+                        mouse_text_position(app, text_area, mouse.column, mouse.row)
+                    {
+                        if let Some(buffer) = app.editor.buf_mut() {
+                            let selected = buffer.textarea.selection_range();
+                            if let Some((start, _end)) = selected
+                                .filter(|(start, end)| (row, col) >= *start && (row, col) <= *end)
+                            {
+                                buffer.textarea.cut();
+                                let text = buffer.textarea.yank_text().to_owned();
+                                buffer.update_dirty();
+                                app.mouse_drag_text = Some((text, start.0, start.1));
+                            } else {
+                                buffer.textarea.cancel_selection();
+                                buffer
+                                    .textarea
+                                    .move_cursor(CursorMove::Jump(row as u16, col as u16));
+                                buffer.textarea.start_selection();
+                            }
+                        }
+                        app.mouse_dragging = true;
+                        sync_editor_viewport(app, text_area);
+                    }
+                }
+                MouseEventKind::Drag(MouseButton::Left) if app.mouse_dragging => {
+                    let scroll = if mouse.row < text_area.y {
+                        -1
+                    } else if mouse.row >= text_area.y.saturating_add(text_area.height) {
+                        1
+                    } else {
+                        0
+                    };
+                    if scroll != 0 {
+                        if let Some(buffer) = app.editor.buf_mut() {
+                            buffer.textarea.scroll((scroll, 0));
+                        }
+                        app.editor_viewport.0 = if scroll > 0 {
+                            app.editor_viewport.0.saturating_add(scroll as usize)
+                        } else {
+                            app.editor_viewport.0.saturating_sub((-scroll) as usize)
+                        };
+                        sync_editor_viewport(app, text_area);
+                    }
+                    let x = mouse.column.clamp(
+                        text_area.x,
+                        text_area
+                            .x
+                            .saturating_add(text_area.width.saturating_sub(1)),
+                    );
+                    let y = mouse.row.clamp(
+                        text_area.y,
+                        text_area
+                            .y
+                            .saturating_add(text_area.height.saturating_sub(1)),
+                    );
+                    if let Some((row, col)) = mouse_text_position(app, text_area, x, y) {
+                        if let Some(buffer) = app.editor.buf_mut() {
+                            buffer
+                                .textarea
+                                .move_cursor(CursorMove::Jump(row as u16, col as u16));
+                        }
+                        sync_editor_viewport(app, text_area);
+                    }
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    if let Some((row, col)) =
+                        mouse_text_position(app, text_area, mouse.column, mouse.row)
+                    {
+                        let dragged_text = app.mouse_drag_text.take();
+                        if let Some(buffer) = app.editor.buf_mut() {
+                            if let Some((text, _, _)) = dragged_text {
+                                buffer.textarea.cancel_selection();
+                                buffer
+                                    .textarea
+                                    .move_cursor(CursorMove::Jump(row as u16, col as u16));
+                                buffer.textarea.insert_str(text);
+                                buffer.update_dirty();
+                            } else {
+                                buffer
+                                    .textarea
+                                    .move_cursor(CursorMove::Jump(row as u16, col as u16));
+                            }
+                        }
+                        sync_editor_viewport(app, text_area);
+                    }
+                    app.mouse_dragging = false;
+                }
+                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                    let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                        -3
+                    } else {
+                        3
+                    };
+                    if let Some(buffer) = app.editor.buf_mut() {
+                        buffer.textarea.scroll((delta, 0));
+                    }
+                    app.editor_viewport.0 = if delta > 0 {
+                        app.editor_viewport.0.saturating_add(delta as usize)
+                    } else {
+                        app.editor_viewport.0.saturating_sub((-delta) as usize)
+                    };
+                    sync_editor_viewport(app, text_area);
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+    }
+
+    if matches!(mouse.kind, MouseEventKind::Up(MouseButton::Left)) {
+        restore_dragged_text(app);
+        app.mouse_dragging = false;
+    }
+
+    let tree_inner = Rect {
+        x: areas.tree.x.saturating_add(1),
+        y: areas.tree.y.saturating_add(1),
+        width: areas.tree.width.saturating_sub(2),
+        height: areas.tree.height.saturating_sub(2),
+    };
+    if contains(tree_inner, mouse.column, mouse.row) {
+        app.focus = Focus::Tree;
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let visible_rows = tree_inner.height.max(1) as usize;
+                let first = app
+                    .tree
+                    .cursor
+                    .saturating_sub(visible_rows.saturating_sub(1));
+                let selected = first + mouse.row.saturating_sub(tree_inner.y) as usize;
+                if selected < app.tree.nodes.len() {
+                    app.tree.cursor = selected;
+                    let now = Instant::now();
+                    let double_click = app.last_tree_click.is_some_and(|(x, y, then)| {
+                        x == mouse.column
+                            && y == mouse.row
+                            && now.duration_since(then) <= Duration::from_millis(450)
+                    });
+                    app.last_tree_click = Some((mouse.column, mouse.row, now));
+                    if double_click {
+                        handle_tree(app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
+                        app.last_tree_click = None;
+                    }
+                }
+            }
+            MouseEventKind::ScrollUp => app.tree.move_up(),
+            MouseEventKind::ScrollDown => app.tree.move_down(),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ToolbarAction {
+    Save,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    Redo,
+    Search,
+}
+
+fn toolbar_action(row: u16, x: usize) -> Option<ToolbarAction> {
+    let actions: &[(ToolbarAction, &str)] = match row {
+        0 => &[
+            (ToolbarAction::Save, " Guardar ^S "),
+            (ToolbarAction::Copy, " Copiar ^C "),
+            (ToolbarAction::Cut, " Cortar ^X "),
+            (ToolbarAction::Paste, " Pegar ^V "),
+        ],
+        1 => &[
+            (ToolbarAction::Undo, " Deshacer ^Z "),
+            (ToolbarAction::Redo, " Rehacer ^Y "),
+            (ToolbarAction::Search, " Buscar ^F "),
+        ],
+        _ => return None,
+    };
+    let mut left = 0;
+    for (action, label) in actions {
+        let right = left + label.chars().count();
+        if (left..right).contains(&x) {
+            return Some(*action);
+        }
+        left = right;
+    }
+    None
+}
+
+fn run_toolbar_action(app: &mut App, action: ToolbarAction) {
+    match action {
+        ToolbarAction::Save => {
+            app.status_msg = match app.editor.save_current() {
+                Ok(()) => Some("Guardado".to_owned()),
+                Err(error) => Some(format!("No se pudo guardar: {error}")),
+            };
+        }
+        ToolbarAction::Copy => {
+            if let Some(buffer) = app.editor.buf_mut() {
+                buffer.textarea.copy();
+            }
+        }
+        ToolbarAction::Cut => {
+            if let Some(buffer) = app.editor.buf_mut() {
+                buffer.textarea.cut();
+                buffer.update_dirty();
+            }
+        }
+        ToolbarAction::Paste => {
+            if let Some(buffer) = app.editor.buf_mut() {
+                buffer.textarea.paste();
+                buffer.update_dirty();
+            }
+        }
+        ToolbarAction::Undo => {
+            if let Some(buffer) = app.editor.buf_mut() {
+                buffer.textarea.undo();
+                buffer.update_dirty();
+            }
+        }
+        ToolbarAction::Redo => {
+            if let Some(buffer) = app.editor.buf_mut() {
+                buffer.textarea.redo();
+                buffer.update_dirty();
+            }
+        }
+        ToolbarAction::Search => {
+            app.mode = AppMode::Search;
+            app.editor.search_query.clear();
+        }
+    }
+}
+
+fn restore_dragged_text(app: &mut App) {
+    let Some((text, row, col)) = app.mouse_drag_text.take() else {
+        return;
+    };
+    if let Some(buffer) = app.editor.buf_mut() {
+        buffer
+            .textarea
+            .move_cursor(CursorMove::Jump(row as u16, col as u16));
+        buffer.textarea.insert_str(text);
+        buffer.update_dirty();
+    }
+}
+
+fn contains(rect: Rect, x: u16, y: u16) -> bool {
+    x >= rect.x
+        && x < rect.x.saturating_add(rect.width)
+        && y >= rect.y
+        && y < rect.y.saturating_add(rect.height)
+}
+
+fn mouse_text_position(app: &App, area: Rect, x: u16, y: u16) -> Option<(usize, usize)> {
+    let buffer = app.editor.buf()?;
+    let row = app.editor_viewport.0 + y.saturating_sub(area.y) as usize;
+    let line_count = buffer.textarea.lines().len();
+    let row = row.min(line_count.saturating_sub(1));
+    let gutter = line_count.to_string().len() + 2;
+    let display_col = app.editor_viewport.1 + x.saturating_sub(area.x) as usize;
+    let col = display_col
+        .saturating_sub(gutter)
+        .min(buffer.textarea.lines()[row].chars().count());
+    Some((row, col))
+}
+
+fn sync_editor_viewport(app: &mut App, area: Rect) {
+    let Some(buffer) = app.editor.buf() else {
+        return;
+    };
+    let (row, col) = buffer.textarea.cursor();
+    let (top, left) = app.editor_viewport;
+    let height = area.height.max(1) as usize;
+    let width = area.width.max(1) as usize;
+    let top = if row < top {
+        row
+    } else if top + height <= row {
+        row + 1 - height
+    } else {
+        top
+    };
+    let gutter = buffer.textarea.lines().len().to_string().len() + 2;
+    let display_col = if col <= gutter {
+        col.saturating_mul(2)
+    } else {
+        col + gutter
+    };
+    let left = if display_col < left {
+        display_col
+    } else if left + width <= display_col {
+        display_col + 1 - width
+    } else {
+        left
+    };
+    app.editor_viewport = (top, left);
 }
 
 fn handle_delete_confirm(app: &mut App, key: KeyEvent, path: std::path::PathBuf) -> Result<bool> {
@@ -158,11 +494,7 @@ fn start_prompt(app: &mut App, kind: PromptKind, initial: String) {
 
 fn handle_confirm(app: &mut App, key: KeyEvent, action: PendingAction) -> Result<bool> {
     match key.code {
-        KeyCode::Char('y') | KeyCode::Char('Y') => match if action == PendingAction::Quit {
-            app.editor.save_all()
-        } else {
-            app.editor.save_current()
-        } {
+        KeyCode::Char('y') | KeyCode::Char('Y') => match app.editor.save_current() {
             Ok(()) => apply_pending_action(app, action),
             Err(e) => {
                 app.mode = AppMode::Normal;
@@ -172,7 +504,7 @@ fn handle_confirm(app: &mut App, key: KeyEvent, action: PendingAction) -> Result
         },
         KeyCode::Char('n') | KeyCode::Char('N') => {
             if matches!(action, PendingAction::OpenFile(_)) {
-                app.editor.close_active();
+                app.editor.close_document();
             }
             apply_pending_action(app, action)
         }
@@ -191,7 +523,8 @@ fn apply_pending_action(app: &mut App, action: PendingAction) -> Result<bool> {
     match action {
         PendingAction::Quit => Ok(true),
         PendingAction::CloseEditor => {
-            app.editor.close_active();
+            app.editor.close_document();
+            app.editor_viewport = (0, 0);
             if !app.editor.is_open() {
                 app.focus = Focus::Tree;
             }
@@ -199,7 +532,10 @@ fn apply_pending_action(app: &mut App, action: PendingAction) -> Result<bool> {
         }
         PendingAction::OpenFile(path) => {
             match app.editor.open_file(path) {
-                Ok(()) => app.focus = Focus::Editor,
+                Ok(()) => {
+                    app.focus = Focus::Editor;
+                    app.editor_viewport = (0, 0);
+                }
                 Err(e) => app.status_msg = Some(format!("Could not open file: {e}")),
             }
             Ok(false)
@@ -261,6 +597,25 @@ fn handle_tree(app: &mut App, key: KeyEvent) -> Result<bool> {
         (KeyModifiers::NONE, KeyCode::Down) => {
             app.tree.move_down();
         }
+        (KeyModifiers::NONE, KeyCode::PageUp) => app.tree.move_page(-1),
+        (KeyModifiers::NONE, KeyCode::PageDown) => app.tree.move_page(1),
+        (KeyModifiers::NONE, KeyCode::Home) => app.tree.cursor = 0,
+        (KeyModifiers::NONE, KeyCode::End) => {
+            app.tree.cursor = app.tree.nodes.len().saturating_sub(1);
+        }
+        (KeyModifiers::NONE, KeyCode::Left) => {
+            let expanded = app
+                .tree
+                .current_node()
+                .is_some_and(|node| node.is_dir && node.expanded);
+            if expanded {
+                if let Err(error) = app.tree.toggle_node() {
+                    app.status_msg = Some(format!("Could not collapse directory: {error}"));
+                }
+            } else if let Err(error) = app.tree.parent_directory() {
+                app.status_msg = Some(format!("Could not open parent: {error}"));
+            }
+        }
         (KeyModifiers::NONE, KeyCode::Right) => match app.tree.enter_directory() {
             Ok(true) => {}
             Ok(false) => app.status_msg = Some("Select a directory to enter".to_owned()),
@@ -282,16 +637,17 @@ fn handle_tree(app: &mut App, key: KeyEvent) -> Result<bool> {
                 } else {
                     let path = node.path.clone();
                     if app.editor.is_open_path(&path) {
-                        app.editor.select_path(&path);
+                        app.editor.search_query.clear();
                         app.focus = Focus::Editor;
                     } else {
                         match Buffer::open(path.clone()) {
-                            Ok(buffer) if app.editor.active_has_unsaved() => {
+                            Ok(buffer) if app.editor.has_unsaved() => {
                                 drop(buffer);
                                 app.mode = AppMode::ConfirmDiscard(PendingAction::OpenFile(path));
                             }
                             Ok(buffer) => {
-                                app.editor.add_buffer(buffer);
+                                app.editor.replace_document(buffer);
+                                app.editor_viewport = (0, 0);
                                 app.focus = Focus::Editor;
                             }
                             Err(error) => {
@@ -379,14 +735,14 @@ fn handle_tree(app: &mut App, key: KeyEvent) -> Result<bool> {
         }
         (KeyModifiers::CONTROL, KeyCode::Tab) => {
             if app.editor.is_open() {
-                app.focus = Focus::Editor;
+                toggle_focus(app);
             } else {
                 app.status_msg = Some("No document open".to_string());
             }
         }
         (KeyModifiers::NONE, KeyCode::F(6)) => {
             if app.editor.is_open() {
-                app.focus = Focus::Editor;
+                toggle_focus(app);
             } else {
                 app.status_msg = Some("No document open".to_string());
             }
@@ -404,17 +760,18 @@ fn handle_tree(app: &mut App, key: KeyEvent) -> Result<bool> {
 fn handle_editor(app: &mut App, key: KeyEvent) -> Result<bool> {
     match (key.modifiers, key.code) {
         (KeyModifiers::CONTROL, KeyCode::Tab) => {
-            app.focus = Focus::Tree;
+            toggle_focus(app);
         }
         (KeyModifiers::NONE, KeyCode::F(6)) => {
-            app.focus = Focus::Tree;
+            toggle_focus(app);
         }
 
         (KeyModifiers::CONTROL, KeyCode::Char('w')) => {
-            if app.editor.active_has_unsaved() {
+            if app.editor.has_unsaved() {
                 app.mode = AppMode::ConfirmDiscard(PendingAction::CloseEditor);
             } else {
-                app.editor.close_active();
+                app.editor.close_document();
+                app.editor_viewport = (0, 0);
                 if !app.editor.is_open() {
                     app.focus = Focus::Tree;
                 }
@@ -440,17 +797,37 @@ fn handle_editor(app: &mut App, key: KeyEvent) -> Result<bool> {
             start_prompt(app, PromptKind::ReplaceFind, String::new());
         }
 
-        (KeyModifiers::NONE, KeyCode::Char('[')) => app.editor.cycle_buffer(false),
-        (KeyModifiers::NONE, KeyCode::Char(']')) => app.editor.cycle_buffer(true),
-
         (KeyModifiers::CONTROL, KeyCode::Char('z')) => {
             if let Some(buf) = app.editor.buf_mut() {
                 buf.textarea.undo();
+                buf.update_dirty();
             }
         }
         (KeyModifiers::CONTROL, KeyCode::Char('y')) => {
             if let Some(buf) = app.editor.buf_mut() {
                 buf.textarea.redo();
+                buf.update_dirty();
+            }
+        }
+
+        (KeyModifiers::CONTROL, KeyCode::Char('a')) => {
+            if let Some(buf) = app.editor.buf_mut() {
+                buf.textarea.select_all();
+            }
+        }
+
+        (KeyModifiers::CONTROL, KeyCode::Left) => move_cursor(app, CursorMove::WordBack, false),
+        (KeyModifiers::CONTROL, KeyCode::Right) => move_cursor(app, CursorMove::WordForward, false),
+        (KeyModifiers::CONTROL, KeyCode::Backspace) => {
+            if let Some(buf) = app.editor.buf_mut() {
+                buf.textarea.delete_word();
+                buf.update_dirty();
+            }
+        }
+        (KeyModifiers::CONTROL, KeyCode::Delete) => {
+            if let Some(buf) = app.editor.buf_mut() {
+                buf.textarea.delete_next_word();
+                buf.update_dirty();
             }
         }
 
@@ -462,23 +839,15 @@ fn handle_editor(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         (KeyModifiers::CONTROL, KeyCode::Char('x')) => {
             if let Some(buf) = app.editor.buf_mut() {
-                buf.textarea.copy();
-                let modified = buf.textarea.input(Input {
-                    key: Key::Delete,
-                    ctrl: false,
-                    alt: false,
-                    shift: false,
-                });
-                buf.dirty |= modified;
+                buf.textarea.cut();
+                buf.update_dirty();
             }
         }
 
         (KeyModifiers::CONTROL, KeyCode::Char('v')) => {
             if let Some(buf) = app.editor.buf_mut() {
-                let modified = buf.textarea.paste();
-                if modified {
-                    buf.dirty = true;
-                }
+                buf.textarea.paste();
+                buf.update_dirty();
             }
         }
 
@@ -504,7 +873,7 @@ fn handle_editor(app: &mut App, key: KeyEvent) -> Result<bool> {
             if let Some(buf) = app.editor.buf_mut() {
                 let modified = buf.textarea.input_without_shortcuts(key);
                 if modified {
-                    buf.dirty = true;
+                    buf.update_dirty();
                 }
             }
         }
@@ -525,6 +894,15 @@ fn move_cursor(app: &mut App, m: CursorMove, extend_selection: bool) {
     }
 }
 
+fn toggle_focus(app: &mut App) {
+    if app.editor.is_open() {
+        app.focus = match app.focus {
+            Focus::Tree => Focus::Editor,
+            Focus::Editor => Focus::Tree,
+        };
+    }
+}
+
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 fn trigger_quit(app: &mut App) -> Result<bool> {
@@ -539,7 +917,7 @@ fn trigger_quit(app: &mut App) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crossterm::event::KeyEvent;
+    use crossterm::event::{KeyEvent, MouseEvent};
     use std::{fs, time::SystemTime};
 
     fn key(app: &mut App, code: KeyCode) {
@@ -555,6 +933,174 @@ mod tests {
             std::env::temp_dir().join(format!("axyscode-input-{}-{nonce}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    fn open_from_tree(app: &mut App, path: &std::path::Path) {
+        app.tree.cursor = app
+            .tree
+            .nodes
+            .iter()
+            .position(|node| node.path == path)
+            .expect("file should be listed");
+        key(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn opening_another_file_offers_save_discard_and_cancel() {
+        let root = root();
+        let first = root.join("a.txt");
+        let second = root.join("b.txt");
+        fs::write(&first, "first").unwrap();
+        fs::write(&second, "second").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(first.clone()).unwrap();
+        app.editor
+            .buf_mut()
+            .unwrap()
+            .textarea
+            .move_cursor(CursorMove::End);
+        app.editor
+            .buf_mut()
+            .unwrap()
+            .textarea
+            .insert_str(" changed");
+        app.editor.buf_mut().unwrap().update_dirty();
+        open_from_tree(&mut app, &second);
+        assert!(matches!(
+            app.mode,
+            AppMode::ConfirmDiscard(PendingAction::OpenFile(_))
+        ));
+
+        key(&mut app, KeyCode::Char('c'));
+        assert_eq!(app.editor.buf().unwrap().path, first);
+        assert!(app.editor.is_open());
+
+        open_from_tree(&mut app, &second);
+        key(&mut app, KeyCode::Char('y'));
+        assert_eq!(fs::read_to_string(&first).unwrap(), "first changed");
+        assert_eq!(app.editor.buf().unwrap().path, second);
+        assert!(app.editor.is_open());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ctrl_tab_toggles_editor_and_file_browser_focus() {
+        let root = root();
+        let file = root.join("note.txt");
+        fs::write(&file, "hello").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(file).unwrap();
+        app.focus = Focus::Editor;
+        handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::CONTROL)).unwrap();
+        assert_eq!(app.focus, Focus::Tree);
+        handle_key(&mut app, KeyEvent::new(KeyCode::Tab, KeyModifiers::CONTROL)).unwrap();
+        assert_eq!(app.focus, Focus::Editor);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mouse_drag_selects_editor_text() {
+        let root = root();
+        let file = root.join("note.txt");
+        fs::write(&file, "hello world").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(file).unwrap();
+        app.focus = Focus::Editor;
+        let screen = Rect::new(0, 0, 100, 30);
+        let areas = crate::ui::areas(screen, true);
+        let text = crate::ui::editor_text_area(areas.editor.unwrap(), false);
+        let start = text.x + 3; // one-digit line number, padding, separator
+        let y = text.y;
+        for (kind, column) in [
+            (MouseEventKind::Down(MouseButton::Left), start),
+            (MouseEventKind::Drag(MouseButton::Left), start + 5),
+            (MouseEventKind::Up(MouseButton::Left), start + 5),
+        ] {
+            handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind,
+                    column,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                screen,
+            )
+            .unwrap();
+        }
+        let buffer = app.editor.buf_mut().unwrap();
+        buffer.textarea.copy();
+        assert_eq!(buffer.textarea.yank_text(), "hello");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dragging_a_selection_moves_text_to_the_new_position() {
+        let root = root();
+        let file = root.join("note.txt");
+        fs::write(&file, "hello world").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(file).unwrap();
+        app.focus = Focus::Editor;
+        let screen = Rect::new(0, 0, 100, 30);
+        let areas = crate::ui::areas(screen, true);
+        let text = crate::ui::editor_text_area(areas.editor.unwrap(), false);
+        let first_text_col = text.x + 3;
+        let y = text.y;
+        let events = [
+            (MouseEventKind::Down(MouseButton::Left), first_text_col),
+            (MouseEventKind::Drag(MouseButton::Left), first_text_col + 5),
+            (MouseEventKind::Up(MouseButton::Left), first_text_col + 5),
+            // Press inside "hello", then drag the cut text to the end.
+            (MouseEventKind::Down(MouseButton::Left), first_text_col + 1),
+            (MouseEventKind::Drag(MouseButton::Left), first_text_col + 6),
+            (MouseEventKind::Up(MouseButton::Left), first_text_col + 6),
+        ];
+        for (kind, column) in events {
+            handle_mouse(
+                &mut app,
+                MouseEvent {
+                    kind,
+                    column,
+                    row: y,
+                    modifiers: KeyModifiers::NONE,
+                },
+                screen,
+            )
+            .unwrap();
+        }
+        let buffer = app.editor.buf().unwrap();
+        assert_eq!(buffer.textarea.lines(), &[" worldhello"]);
+        assert!(buffer.dirty);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn editor_toolbar_save_button_saves_the_document() {
+        let root = root();
+        let file = root.join("save.txt");
+        fs::write(&file, "text").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(file.clone()).unwrap();
+        let buffer = app.editor.buf_mut().unwrap();
+        buffer.textarea.insert_char('x');
+        buffer.update_dirty();
+        let screen = Rect::new(0, 0, 100, 30);
+        let areas = crate::ui::areas(screen, true);
+        handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: areas.editor.unwrap().x + 1,
+                row: areas.footer.y,
+                modifiers: KeyModifiers::NONE,
+            },
+            screen,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "xtext");
+        assert!(!app.editor.buf().unwrap().dirty);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

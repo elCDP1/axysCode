@@ -1,4 +1,4 @@
-# axyscode
+# axysCode
 
 TUI file explorer and programmer-oriented text editor in Rust with a `tree`-style file browser on the left and a
 lightweight text editor on the right, in a Hyprland-like layout (two
@@ -13,6 +13,12 @@ cargo run
 Opens in the current directory. `cargo run -- /path/to/folder` opens a
 folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 
+On CachyOS or Arch Linux, install the release package with `pacman -U`:
+
+```bash
+sudo pacman -U axyscode-1.1.1-1-x86_64.pkg.tar.zst
+```
+
 ## Architecture
 
 - `main.rs` — terminal setup/teardown (raw mode, alternate screen).
@@ -26,16 +32,14 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
   directory navigation, filtering and sorting.
 - `fs_ops.rs` — filesystem operations, including recursive copy that keeps
   symbolic links as links and refuses existing copy/move destinations.
-- `editor.rs` — `Editor` owns multiple `Buffer`s; each document tracks its
-  path, dirty state, line ending and `tui-textarea` editing state.
+- `editor.rs` — `Editor` owns one active `Buffer`; it tracks the path, dirty
+  state, line ending and `tui-textarea` editing state.
 - `input.rs` — all key handling, dispatched by `AppMode` and `Focus`.
   Recoverable I/O errors (permission denied, save failure...) are shown in
   `status_msg` and never propagate to kill the app.
-- `ui.rs` — rendering with `ratatui`. Without a document open the tree
-  occupies the full screen; when one is opened it splits into two panels
-  with a central gap (`Constraint::Length(2)`), each with its own rounded
-  border — like two terminals in a tiling layout. Each panel has its own
-  bottom bar: "?: Help" for the tree, "Ln/Col" for the editor.
+- `ui.rs` — rendering with `ratatui`. A branded header, file browser and
+  editor use rounded panels; the editor has a visible action bar at the
+  bottom, with advanced actions in `?`.
 
 ## Keymap
 
@@ -43,8 +47,9 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 | Key | Action |
 |---|---|
 | `↑ ↓` | Move cursor |
-| `Enter` | Expand/collapse directory, or open the file |
-| `→` / `Backspace` | Enter selected directory / go to parent |
+| `Enter` | Open file or expand/collapse directory |
+| `→` / `←` / `Backspace` | Enter folder / collapse or go to parent |
+| `Home` / `End` / `PageUp` / `PageDown` | Move around the list |
 | `h` | Toggle hidden files |
 | `/` | Filter names in the current directory; blank clears |
 | `s` / `R` | Cycle sort by name/size/date; refresh directory |
@@ -53,7 +58,8 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 | `f` | Search matching names recursively under the current directory |
 | `i` | Show type, size, permissions, modification time and directory entry count |
 | `?` | Show help with all keybindings |
-| `F6` / `Ctrl+Tab` | Switch focus to the editor (if a document is open) |
+| Double click | Open selected file or expand a directory |
+| `F6` / `Ctrl+Tab` | Toggle focus between browser and editor |
 | `q` / `Esc` | Quit (with confirmation if there are unsaved changes) |
 
 **Editor** (focus on the right panel)
@@ -61,7 +67,11 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 |---|---|
 | `↑ ↓ ← →` | Move cursor |
 | `Shift+arrows` | Selection |
+| Mouse click and drag | Place cursor, select text and drag a selection to move it |
 | `Home / End` | Line start / end |
+| `Ctrl+A` | Select all |
+| `Ctrl+← / →` | Move by word |
+| `Ctrl+Backspace / Delete` | Delete word before / after cursor |
 | `Ctrl+C` | Copy |
 | `Ctrl+X` | Cut |
 | `Ctrl+V` | Paste |
@@ -70,20 +80,20 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 | `Ctrl+S` | Save |
 | `Ctrl+F` | Search (Enter = next match, Esc = close search) |
 | `F4` / `Ctrl+H` | Replace all literal text (two prompts) |
-| `[` / `]` | Previous / next open document |
-| `Ctrl+W` | Close the active document (asks if it has unsaved changes) |
-| `F6` / `Ctrl+Tab` | Switch focus to the tree |
+| `Ctrl+W` | Close the document (asks if it has unsaved changes) |
+| `F6` / `Ctrl+Tab` | Toggle focus between editor and browser |
 | `Esc` | Quit (with confirmation if there are unsaved changes) |
 
-Note: `Esc` quits the whole program. `Ctrl+W` closes only the active
-document; the editor remains open if other documents are still open.
+Note: only one document is open at a time. Opening another while the current
+document has unsaved changes offers save, discard or cancel. `Esc` quits the
+program after the same unsaved-changes check.
 
 ## Design decisions to remember
 
-- **Documents remain open in tabs.** `[` and `]` switch the active document.
-  Closing or replacing a dirty active document asks whether to save, discard
-  or cancel. Quitting with any dirty document asks once and saves all open
-  documents when confirmed.
+- **The editor keeps one document open.** Replacing a dirty document asks
+  whether to save, discard or cancel before opening the next one.
+- **The editor clipboard is internal.** Copy and cut can be pasted elsewhere
+  inside axysCode; connecting to desktop clipboards is future work.
 - **`input_without_shortcuts` does not move the cursor.** It only covers
   text input, tab, backspace, delete and enter. Movement (arrows,
   Home/End, selection with Shift) is implemented by hand in `input.rs`
@@ -122,8 +132,8 @@ document; the editor remains open if other documents are still open.
 
 ## Remaining work
 
-- Binary preview, very large-file editing, syntax highlighting, configuration
-  and packaging are not included yet.
+- Binary preview, very large-file editing, syntax highlighting and persistent
+  configuration are not included yet. Arch/CachyOS packaging is provided.
 - The information panel calculates directory size on demand, with a limit of
   50,000 entries. Sorting uses the filesystem metadata size for each entry.
 - Find and replace is literal text, not regular-expression replacement.

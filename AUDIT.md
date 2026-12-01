@@ -135,7 +135,8 @@ No se ejecutaron `cargo check`, pruebas, `fmt` ni `clippy`: esta auditoría fue 
 - Guardado atómico, preservación de finales de línea y detección de modificaciones externas.
 - Navegación por directorios, búsqueda recursiva de nombres (con límite de 50.000 entradas), filtro local, orden por nombre/tamaño/fecha e información del elemento.
 - Crear, copiar recursivamente, mover, renombrar y eliminar con confirmación; protección de destinos existentes y symlinks.
-- Múltiples buffers, pestañas, cierre seguro y reemplazo literal.
-- Inicio desde ruta de archivo o carpeta y atajo F6 para cambiar foco.
+- En v1.1.0 se probaron pestañas; en v1.1.1 se volvió a un solo documento para que el flujo de abrir y confirmar cambios sea claro.
+- Inicio desde ruta de archivo o carpeta, foco alterno con Ctrl+Tab, captura del ratón, selección y arrastre de texto.
+- Barra de acciones comunes, navegación ampliada y estado sucio recalculado según el contenido real.
 - Las pruebas y comprobaciones actuales se registran en el resumen de implementación; no se ejecutaron en la auditoría de línea base.
 

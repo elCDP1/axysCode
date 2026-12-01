@@ -1,10 +1,10 @@
 use crate::{editor::Editor, input, tree::FileTree, ui};
 use anyhow::Result;
 use crossterm::event::{self, Event, KeyEventKind};
-use ratatui::{backend::Backend, Terminal};
-use std::path::PathBuf;
+use ratatui::{backend::Backend, layout::Rect, Terminal};
+use std::{path::PathBuf, time::Instant};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Focus {
     Tree,
     Editor,
@@ -51,6 +51,10 @@ pub struct App {
     pub status_msg: Option<String>,
     pub prompt: String,
     pub replace_query: String,
+    pub mouse_dragging: bool,
+    pub mouse_drag_text: Option<(String, usize, usize)>,
+    pub editor_viewport: (usize, usize),
+    pub last_tree_click: Option<(u16, u16, Instant)>,
 }
 
 impl App {
@@ -63,6 +67,10 @@ impl App {
             status_msg: None,
             prompt: String::new(),
             replace_query: String::new(),
+            mouse_dragging: false,
+            mouse_drag_text: None,
+            editor_viewport: (0, 0),
+            last_tree_click: None,
         })
     }
 
@@ -70,16 +78,25 @@ impl App {
         loop {
             terminal.draw(|frame| ui::render(frame, self))?;
 
-            if let Event::Key(key) = event::read()? {
-                // Ignore Release events (only process Press and Repeat)
-                if key.kind == KeyEventKind::Release {
-                    continue;
+            match event::read()? {
+                Event::Key(key) => {
+                    // Ignore Release events (only process Press and Repeat)
+                    if key.kind == KeyEventKind::Release {
+                        continue;
+                    }
+                    let quit = input::handle_key(self, key)?;
+                    let size = terminal.size()?;
+                    input::sync_viewport_for_screen(self, Rect::new(0, 0, size.width, size.height));
+                    if quit {
+                        break;
+                    }
                 }
-
-                if input::handle_key(self, key)? {
-                    // true means quit
-                    break;
+                Event::Mouse(mouse) => {
+                    let size = terminal.size()?;
+                    input::handle_mouse(self, mouse, Rect::new(0, 0, size.width, size.height))?;
                 }
+                Event::Resize(_, _) => {}
+                _ => {}
             }
         }
         Ok(())

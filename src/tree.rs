@@ -106,8 +106,14 @@ impl FileTree {
         }
     }
 
+    pub fn move_page(&mut self, pages: isize) {
+        let last = self.nodes.len().saturating_sub(1) as isize;
+        self.cursor = (self.cursor as isize + pages * 10).clamp(0, last) as usize;
+    }
+
     /// Toggles hidden files and rebuilds the tree (collapsed)
     pub fn toggle_hidden(&mut self) -> Result<()> {
+        let selected = self.current_node().map(|node| node.path.clone());
         let new_show_hidden = !self.show_hidden;
         // Same as toggle_node: if re-reading fails, we don't want a
         // half-consistent state (flag changed but tree still showing old data).
@@ -119,7 +125,7 @@ impl FileTree {
         )?;
         self.show_hidden = new_show_hidden;
         self.nodes = nodes;
-        self.cursor = 0;
+        self.restore_cursor(selected);
         Ok(())
     }
 
@@ -133,6 +139,7 @@ impl FileTree {
     }
 
     pub fn cycle_sort(&mut self) -> Result<()> {
+        let selected = self.current_node().map(|node| node.path.clone());
         let sort = self.sort.next();
         let nodes = self.read_nodes(
             self.show_hidden,
@@ -142,11 +149,12 @@ impl FileTree {
         )?;
         self.sort = sort;
         self.nodes = nodes;
-        self.cursor = 0;
+        self.restore_cursor(selected);
         Ok(())
     }
 
     pub fn refresh(&mut self) -> Result<()> {
+        let selected = self.current_node().map(|node| node.path.clone());
         let nodes = self.read_nodes(
             self.show_hidden,
             &self.filter,
@@ -154,7 +162,7 @@ impl FileTree {
             self.search_query.as_deref(),
         )?;
         self.nodes = nodes;
-        self.cursor = self.cursor.min(self.nodes.len().saturating_sub(1));
+        self.restore_cursor(selected);
         Ok(())
     }
 
@@ -209,6 +217,7 @@ impl FileTree {
             self.cursor = 0;
             return Ok(true);
         }
+        let previous = self.root.clone();
         let Some(parent) = self.root.parent() else {
             return Ok(false);
         };
@@ -219,7 +228,11 @@ impl FileTree {
         let nodes = read_dir_sorted(&parent, 0, self.show_hidden, &self.filter, self.sort)?;
         self.root = parent;
         self.nodes = nodes;
-        self.cursor = 0;
+        self.cursor = self
+            .nodes
+            .iter()
+            .position(|node| node.path == previous)
+            .unwrap_or(0);
         Ok(true)
     }
 
@@ -268,6 +281,12 @@ impl FileTree {
 
     pub fn current_node(&self) -> Option<&FlatNode> {
         self.nodes.get(self.cursor)
+    }
+
+    fn restore_cursor(&mut self, selected: Option<PathBuf>) {
+        self.cursor = selected
+            .and_then(|path| self.nodes.iter().position(|node| node.path == path))
+            .unwrap_or_else(|| self.cursor.min(self.nodes.len().saturating_sub(1)));
     }
 }
 
@@ -411,6 +430,18 @@ mod tests {
         tree.toggle_node().unwrap();
         assert_eq!(tree.nodes.len(), 2);
         assert_eq!(tree.cursor, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn returning_to_parent_restores_the_directory_selection() {
+        let root = test_dir();
+        let mut tree = FileTree::new(root.clone(), false).unwrap();
+        let child = root.join("child");
+        tree.enter_directory().unwrap();
+        assert_eq!(tree.root, child);
+        assert!(tree.parent_directory().unwrap());
+        assert_eq!(tree.current_node().unwrap().path, child);
         fs::remove_dir_all(root).unwrap();
     }
 

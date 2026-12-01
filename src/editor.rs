@@ -19,6 +19,7 @@ pub struct Buffer {
     pub dirty: bool,
     line_ending: String,
     saved_content: Vec<u8>,
+    saved_text: String,
 }
 
 impl Buffer {
@@ -57,6 +58,7 @@ impl Buffer {
                 }
             })
             .collect();
+        let saved_text = lines.join(line_ending);
 
         let mut textarea = TextArea::new(lines);
         textarea.set_cursor_style(
@@ -76,6 +78,7 @@ impl Buffer {
             dirty: false,
             line_ending: line_ending.to_owned(),
             saved_content,
+            saved_text,
         })
     }
 
@@ -92,9 +95,15 @@ impl Buffer {
             anyhow::bail!("file changed on disk since it was opened; reload it before saving");
         }
         atomic_write(&self.write_path, content.as_bytes())?;
-        self.saved_content = content.into_bytes();
+        self.saved_content = content.as_bytes().to_vec();
+        self.saved_text = content;
         self.dirty = false;
         Ok(())
+    }
+
+    pub fn update_dirty(&mut self) {
+        let current = self.textarea.lines().join(&self.line_ending);
+        self.dirty = current != self.saved_text;
     }
 
     pub fn file_name(&self) -> String {
@@ -164,12 +173,10 @@ fn atomic_write(path: &Path, contents: &[u8]) -> Result<()> {
     result
 }
 
-/// Only one document is allowed open at a time: opening a new one replaces
-/// the previous. The caller (input.rs) decides whether it needs to confirm
-/// unsaved changes before invoking `open_file`/`close`.
+/// A single-document editor. The caller checks dirty state before replacing
+/// the current document.
 pub struct Editor {
-    pub buffers: Vec<Buffer>,
-    pub active: usize,
+    buffer: Option<Buffer>,
     /// Active search query (empty = no search)
     pub search_query: String,
 }
@@ -177,97 +184,63 @@ pub struct Editor {
 impl Editor {
     pub fn new() -> Self {
         Self {
-            buffers: Vec::new(),
-            active: 0,
+            buffer: None,
             search_query: String::new(),
         }
     }
 
     pub fn is_open(&self) -> bool {
-        !self.buffers.is_empty()
+        self.buffer.is_some()
     }
 
     pub fn has_unsaved(&self) -> bool {
-        self.buffers.iter().any(|buffer| buffer.dirty)
-    }
-
-    pub fn active_has_unsaved(&self) -> bool {
         self.buf().is_some_and(|buffer| buffer.dirty)
     }
 
     pub fn is_open_path(&self, path: &Path) -> bool {
-        self.buffers.iter().any(|buffer| same_file(buffer, path))
+        self.buffer
+            .as_ref()
+            .is_some_and(|buffer| same_file(buffer, path))
     }
 
     pub fn open_file(&mut self, path: PathBuf) -> Result<()> {
-        if let Some(index) = self
-            .buffers
-            .iter()
-            .position(|buffer| same_file(buffer, &path))
+        if self
+            .buffer
+            .as_ref()
+            .is_some_and(|buffer| same_file(buffer, &path))
         {
-            self.active = index;
             self.search_query.clear();
             return Ok(());
         }
         let buffer = Buffer::open(path)?;
-        self.add_buffer(buffer);
+        self.replace_document(buffer);
         Ok(())
     }
 
-    pub fn add_buffer(&mut self, buffer: Buffer) {
-        if let Some(index) = self
-            .buffers
-            .iter()
-            .position(|open| open.write_path == buffer.write_path)
+    pub fn replace_document(&mut self, buffer: Buffer) {
+        if self
+            .buffer
+            .as_ref()
+            .is_some_and(|open| open.write_path == buffer.write_path)
         {
-            self.active = index;
-        } else {
-            self.buffers.push(buffer);
-            self.active = self.buffers.len() - 1;
-        }
-        self.search_query.clear();
-    }
-
-    pub fn close_active(&mut self) {
-        if !self.buffers.is_empty() {
-            self.buffers.remove(self.active);
-            self.active = self.active.min(self.buffers.len().saturating_sub(1));
-        }
-        self.search_query.clear();
-    }
-
-    pub fn select_path(&mut self, path: &Path) -> bool {
-        if let Some(index) = self
-            .buffers
-            .iter()
-            .position(|buffer| same_file(buffer, path))
-        {
-            self.active = index;
             self.search_query.clear();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn cycle_buffer(&mut self, forward: bool) {
-        if self.buffers.len() < 2 {
             return;
         }
-        if forward {
-            self.active = (self.active + 1) % self.buffers.len();
-        } else {
-            self.active = (self.active + self.buffers.len() - 1) % self.buffers.len();
-        }
+        self.buffer = Some(buffer);
+        self.search_query.clear();
+    }
+
+    pub fn close_document(&mut self) {
+        self.buffer = None;
         self.search_query.clear();
     }
 
     pub fn buf(&self) -> Option<&Buffer> {
-        self.buffers.get(self.active)
+        self.buffer.as_ref()
     }
 
     pub fn buf_mut(&mut self) -> Option<&mut Buffer> {
-        self.buffers.get_mut(self.active)
+        self.buffer.as_mut()
     }
 
     pub fn save_current(&mut self) -> Result<()> {
@@ -277,21 +250,14 @@ impl Editor {
         Ok(())
     }
 
-    pub fn save_all(&mut self) -> Result<()> {
-        for buffer in &mut self.buffers {
-            buffer.save()?;
-        }
-        Ok(())
-    }
-
     pub fn has_open_under(&self, path: &Path) -> bool {
-        self.buffers
-            .iter()
-            .any(|buffer| buffer.path.starts_with(path))
+        self.buffer
+            .as_ref()
+            .is_some_and(|buffer| buffer.path.starts_with(path))
     }
 
     pub fn relocate_paths(&mut self, source: &Path, destination: &Path) -> Result<()> {
-        for buffer in &mut self.buffers {
+        if let Some(buffer) = &mut self.buffer {
             if let Ok(relative) = buffer.path.strip_prefix(source) {
                 let new_path = if relative.as_os_str().is_empty() {
                     destination.to_path_buf()
@@ -322,7 +288,7 @@ impl Editor {
         let replaced = original.replace(query, replacement);
         buffer.textarea.select_all();
         buffer.textarea.insert_str(replaced);
-        buffer.dirty = true;
+        buffer.update_dirty();
         count
     }
 }
@@ -466,28 +432,24 @@ mod tests {
         let mut editor = Editor::new();
         editor.open_file(target.clone()).unwrap();
         editor.open_file(link.clone()).unwrap();
-        assert_eq!(editor.buffers.len(), 1);
+        assert!(editor.is_open());
         fs::remove_file(link).unwrap();
         fs::remove_file(target).unwrap();
     }
 
     #[test]
-    fn editor_keeps_multiple_documents_and_cycles_tabs() {
-        let first = test_path("first-tab");
-        let second = test_path("second-tab");
+    fn editor_keeps_only_the_latest_document_open() {
+        let first = test_path("first-document");
+        let second = test_path("second-document");
         fs::write(&first, "first").unwrap();
         fs::write(&second, "second").unwrap();
         let mut editor = Editor::new();
         editor.open_file(first.clone()).unwrap();
         editor.open_file(second.clone()).unwrap();
-        assert_eq!(editor.active, 1);
-        assert_eq!(editor.buffers.len(), 2);
-        editor.cycle_buffer(false);
-        assert_eq!(editor.buf().unwrap().path, first);
-        editor.close_active();
+        assert!(editor.is_open());
         assert_eq!(editor.buf().unwrap().path, second);
-        assert_eq!(editor.active, 0);
-        assert_eq!(editor.buffers.len(), 1);
+        editor.close_document();
+        assert!(!editor.is_open());
         fs::remove_file(first).unwrap();
         fs::remove_file(second).unwrap();
     }
@@ -502,6 +464,20 @@ mod tests {
         assert_eq!(editor.buf().unwrap().textarea.lines(), &["fox fox", "dog"]);
         assert!(editor.has_unsaved());
         assert_eq!(editor.replace_all_literal("", "x"), 0);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn dirty_state_clears_after_undo_restores_saved_text() {
+        let path = test_path("undo-clean");
+        fs::write(&path, "abc").unwrap();
+        let mut buffer = Buffer::open(path.clone()).unwrap();
+        buffer.textarea.insert_char('x');
+        buffer.update_dirty();
+        assert!(buffer.dirty);
+        assert!(buffer.textarea.undo());
+        buffer.update_dirty();
+        assert!(!buffer.dirty);
         fs::remove_file(path).unwrap();
     }
 

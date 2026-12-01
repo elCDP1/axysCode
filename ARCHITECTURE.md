@@ -2,7 +2,7 @@
 
 ## Ejecución
 
-`main.rs` acepta una carpeta o archivo inicial. Para un archivo prepara su carpeta como raíz y abre el documento. Después activa Crossterm y crea `TerminalGuard`, cuyo `Drop` restaura modo raw, pantalla alternativa y cursor si hay errores o pánicos.
+`main.rs` acepta una carpeta o archivo inicial y resuelve las rutas desde el directorio de trabajo del proceso. Después activa Crossterm y crea `TerminalGuard`, cuyo `Drop` restaura modo raw, captura del ratón, pantalla alternativa y cursor si hay errores o pánicos.
 
 `App` conserva estado de la interfaz y el bucle principal dibuja un frame, lee eventos Crossterm y los pasa a `input.rs`. La entrada despacha por modo (normal, búsqueda, prompt, información o confirmación) y panel enfocado. Los mensajes de error recuperables aparecen en la barra inferior.
 
@@ -10,7 +10,7 @@
 
 - `tree.rs`: estado de navegación, lista visible plana, expansión bajo demanda, raíz actual, ocultos, filtro local, búsqueda recursiva y orden.
 - `fs_ops.rs`: operaciones de filesystem, inspección de metadatos y reglas de colisión. Los prompts y el renderer no hacen mutaciones directas.
-- `editor.rs`: buffers y su ciclo de vida; cada buffer mantiene `PathBuf`, ruta de escritura resuelta, contenido, fin de línea, estado sucio y widget `TextArea`.
+- `editor.rs`: un único documento activo; mantiene `PathBuf`, ruta de escritura resuelta, contenido, fin de línea, estado sucio y widget `TextArea`.
 - `input.rs`: traduce eventos a operaciones de dominio y transiciones de estado.
 - `ui.rs`: renderiza estado de forma de solo lectura (excepto consultas visuales ya preparadas); no crea, mueve ni borra archivos.
 
@@ -22,7 +22,7 @@ La información del elemento se calcula bajo demanda. El tamaño recursivo de un
 
 ## Editor
 
-El editor mantiene varios buffers simultáneos; `[` y `]` cambian el activo, y las pestañas indican nombre y modificaciones pendientes. Abrir otro documento no destruye el buffer anterior. Cerrar uno sucio o salir solicita guardar, descartar o cancelar. Al salir, guardar persiste todos los buffers sucios.
+El editor mantiene un solo documento. Si se intenta abrir otro con cambios pendientes, solicita guardar, descartar o cancelar. `Ctrl+Tab` cambia el foco entre el navegador y el editor. El ratón ubica el cursor y permite seleccionar arrastrando; la posición se traduce a la vista visible del editor.
 
 Los documentos se abren como UTF-8 y se limitan a 2 MiB. Se rechazan bytes NUL. Se conservan LF/CRLF y la línea final, que puede añadirse o quitarse durante la edición. Guardar compara el contenido del disco con lo leído al abrir, escribe un temporal en el mismo directorio, sincroniza y renombra sobre el destino. Un cambio externo bloquea el guardado para evitar sobrescribirlo a ciegas.
 

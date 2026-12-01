@@ -7,52 +7,99 @@ use ratatui::{
     Frame,
 };
 
-pub fn render(frame: &mut Frame, app: &App) {
-    let area = frame.area();
+#[derive(Clone, Copy, Debug)]
+pub struct Areas {
+    pub header: Rect,
+    pub footer: Rect,
+    pub tree: Rect,
+    pub editor: Option<Rect>,
+}
 
-    // Top area: content. Bottom area: per-panel status bar (Help for the
-    // tree, Ln/Col for the editor) or a global status message.
-    let root = Layout::default()
+pub fn areas(area: Rect, editor_open: bool) -> Areas {
+    let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Min(1), Constraint::Length(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(2),
+        ])
         .split(area);
-    let body = root[0];
-    let status = root[1];
-
-    // Panels: tree (with a gap in the middle when the editor is open).
-    let panels = if app.editor.is_open() {
+    let panels = if editor_open && rows[1].width >= 60 {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([
-                Constraint::Percentage(50),
-                Constraint::Length(2), // central gap, like a Hyprland gap
-                Constraint::Percentage(50),
+                Constraint::Percentage(45),
+                Constraint::Length(1),
+                Constraint::Percentage(55),
             ])
-            .split(body)
+            .split(rows[1])
+    } else if editor_open {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+            .split(rows[1])
     } else {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(100)])
-            .split(body)
+            .split(rows[1])
     };
-
-    let tree_area = panels[0];
-    render_tree(frame, app, tree_area);
-
-    if let Some(editor_area) = panels.get(2) {
-        render_editor(frame, app, *editor_area);
+    Areas {
+        header: rows[0],
+        footer: rows[2],
+        tree: panels[0],
+        editor: if editor_open {
+            Some(if panels.len() == 3 {
+                panels[2]
+            } else {
+                panels[1]
+            })
+        } else {
+            None
+        },
     }
+}
 
-    // Status bars below each panel.
-    if let Some(msg) = &app.status_msg {
-        let bar = Paragraph::new(format!(" {}", msg))
-            .style(Style::default().bg(Color::Rgb(30, 30, 40)).fg(Color::Gray));
-        frame.render_widget(bar, status);
-    } else {
-        render_help_bar(frame, tree_area);
-        if let Some(editor_area) = panels.get(2) {
-            render_cursor_bar(frame, app, *editor_area);
+pub fn editor_text_area(editor_area: Rect, search_active: bool) -> Rect {
+    let inner = Block::default().borders(Borders::ALL).inner(editor_area);
+    if search_active && inner.height > 1 {
+        Rect {
+            height: inner.height - 1,
+            ..inner
         }
+    } else {
+        inner
+    }
+}
+
+pub fn render(frame: &mut Frame, app: &App) {
+    let area = frame.area();
+    let areas = areas(area, app.editor.is_open());
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(
+                format!(" axysCode v{} ", env!("CARGO_PKG_VERSION")),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  Navega · edita · guarda",
+                Style::default().fg(Color::Gray),
+            ),
+        ]))
+        .style(Style::default().bg(Color::Rgb(22, 27, 38))),
+        areas.header,
+    );
+
+    render_tree(frame, app, areas.tree);
+    if let Some(editor_area) = areas.editor {
+        render_editor(frame, app, editor_area);
+    }
+    render_tree_footer(frame, app, areas.tree, areas.footer);
+    if let Some(editor_area) = areas.editor {
+        render_editor_footer(frame, app, editor_area, areas.footer);
     }
 
     if let AppMode::ConfirmDiscard(action) = &app.mode {
@@ -173,49 +220,26 @@ fn render_editor(frame: &mut Frame, app: &App, area: Rect) {
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(border_style);
-    let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let editor_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-    let tabs = app
-        .editor
-        .buffers
-        .iter()
-        .enumerate()
-        .map(|(index, tab)| {
-            let dirty = if tab.dirty { " ●" } else { "" };
-            let style = if index == app.editor.active {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            };
-            Span::styled(format!(" {}{} ", tab.file_name(), dirty), style)
-        })
-        .collect::<Vec<_>>();
-    frame.render_widget(Paragraph::new(Line::from(tabs)), editor_layout[0]);
-
     if app.mode == AppMode::Search {
-        let layout = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(editor_layout[1]);
-
-        frame.render_widget(&buf.textarea, layout[0]);
-
+        let text_area = editor_text_area(area, true);
+        frame.render_widget(&buf.textarea, text_area);
         let search_bar = Paragraph::new(format!(" 🔍 {}▌", app.editor.search_query)).style(
             Style::default()
                 .bg(Color::Rgb(30, 30, 45))
                 .fg(Color::Yellow),
         );
-        frame.render_widget(search_bar, layout[1]);
+        frame.render_widget(
+            search_bar,
+            Rect {
+                y: text_area.y + text_area.height,
+                height: 1,
+                ..text_area
+            },
+        );
     } else {
-        frame.render_widget(&buf.textarea, editor_layout[1]);
+        frame.render_widget(&buf.textarea, editor_text_area(area, false));
     }
 }
 
@@ -223,47 +247,86 @@ fn render_editor(frame: &mut Frame, app: &App, area: Rect) {
 
 /// "?: Help" bar below the tree panel. In split view it only occupies the
 /// tree's column; on its own it spans the full width.
-fn render_help_bar(frame: &mut Frame, tree_area: Rect) {
-    let text_width = tree_area.width.saturating_sub(1) as usize;
-    let text = format!(
-        "{:<width$}",
-        "?: Help  a: New  d: Delete  /: Filter  s: Sort",
-        width = text_width
-    );
-    let bar =
-        Paragraph::new(text).style(Style::default().bg(Color::Rgb(30, 30, 40)).fg(Color::Cyan));
+fn render_tree_footer(frame: &mut Frame, app: &App, tree_area: Rect, footer: Rect) {
+    let message = app
+        .status_msg
+        .as_deref()
+        .unwrap_or("↑↓ Mover   Enter Abrir   ←/Backspace Atrás");
+    let text = vec![
+        Line::from("Ctrl+Tab Navegador/Editor   ? Ayuda"),
+        Line::from(message),
+    ];
     frame.render_widget(
-        bar,
+        Paragraph::new(text).style(Style::default().bg(Color::Rgb(30, 30, 40)).fg(
+            if app.focus == Focus::Tree {
+                Color::Cyan
+            } else {
+                Color::DarkGray
+            },
+        )),
         Rect {
-            x: tree_area.x,
-            y: tree_area.y + tree_area.height,
             width: tree_area.width,
-            height: 1,
+            x: tree_area.x,
+            ..footer
         },
     );
 }
 
-/// "Ln X  Col Y" bar below the editor panel.
-fn render_cursor_bar(frame: &mut Frame, app: &App, editor_area: Rect) {
+fn render_editor_footer(frame: &mut Frame, app: &App, editor_area: Rect, footer: Rect) {
     let Some(buf) = app.editor.buf() else {
         return;
     };
     let (row, col) = buf.textarea.cursor();
-    let text_width = editor_area.width.saturating_sub(1) as usize;
-    let text = format!(
-        "{:<width$}",
-        format!("Ln {}  Col {}", row + 1, col + 1),
-        width = text_width
-    );
-    let bar =
-        Paragraph::new(text).style(Style::default().bg(Color::Rgb(30, 30, 40)).fg(Color::Gray));
+    let second = app.status_msg.clone().unwrap_or_else(|| {
+        format!(
+            "Línea {} · Col. {}   Ctrl+Tab Navegador   ? Más funciones",
+            row + 1,
+            col + 1
+        )
+    });
+    let bar = Paragraph::new(vec![
+        Line::from(vec![
+            Span::styled(
+                " Guardar ^S ",
+                Style::default().fg(Color::Black).bg(Color::Cyan),
+            ),
+            Span::styled(
+                " Copiar ^C ",
+                Style::default().fg(Color::White).bg(Color::Rgb(50, 58, 72)),
+            ),
+            Span::styled(
+                " Cortar ^X ",
+                Style::default().fg(Color::White).bg(Color::Rgb(50, 58, 72)),
+            ),
+            Span::styled(
+                " Pegar ^V ",
+                Style::default().fg(Color::White).bg(Color::Rgb(50, 58, 72)),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(
+                " Deshacer ^Z ",
+                Style::default().fg(Color::White).bg(Color::Rgb(38, 44, 58)),
+            ),
+            Span::styled(
+                " Rehacer ^Y ",
+                Style::default().fg(Color::White).bg(Color::Rgb(38, 44, 58)),
+            ),
+            Span::styled(
+                " Buscar ^F ",
+                Style::default().fg(Color::White).bg(Color::Rgb(38, 44, 58)),
+            ),
+            Span::styled(format!(" {second}"), Style::default().fg(Color::Gray)),
+        ]),
+    ])
+    .style(Style::default().bg(Color::Rgb(30, 30, 40)));
     frame.render_widget(
         bar,
         Rect {
             x: editor_area.x,
-            y: editor_area.y + editor_area.height,
+            y: footer.y,
             width: editor_area.width,
-            height: 1,
+            height: footer.height,
         },
     );
 }
@@ -271,8 +334,8 @@ fn render_cursor_bar(frame: &mut Frame, app: &App, editor_area: Rect) {
 // ─── Help popup ──────────────────────────────────────────────────────────────
 
 fn render_help_popup(frame: &mut Frame, area: Rect) {
-    let width: u16 = 72;
-    let height: u16 = 24;
+    let width: u16 = 78;
+    let height: u16 = 25;
     let dialog = Rect {
         x: area.width.saturating_sub(width) / 2,
         y: area.height.saturating_sub(height) / 2,
@@ -292,30 +355,29 @@ fn render_help_popup(frame: &mut Frame, area: Rect) {
 
     let text: Vec<Line> = vec![
         Line::from(Span::styled(
-            "Tree",
+            "Archivos",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("  ↑/↓ move; Enter expand/collapse; →/Backspace enter/parent"),
-        Line::from("  h hidden; / filter here; f search tree; s sort; R refresh"),
-        Line::from("  a/A create file/dir; r rename; c copy; m move; d delete"),
-        Line::from("  i               Show selected entry information"),
-        Line::from("  F6/Ctrl+Tab focus editor; q/Esc quit"),
+        Line::from("  ↑/↓ mover · Enter abrir/expandir · → entrar · ←/Backspace volver"),
+        Line::from("  h ocultos · / filtrar · f buscar nombres · s ordenar · R actualizar"),
+        Line::from("  a/A crear archivo/carpeta · r renombrar · c copiar · m mover · d borrar"),
+        Line::from("  i información · doble clic abrir · Ctrl+Tab cambiar panel"),
         Line::from(""),
         Line::from(Span::styled(
-            "Editor",
+            "Edición",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         )),
-        Line::from("  Arrows move; Shift+arrows select; Home/End line ends"),
-        Line::from("  Ctrl+C/X/V copy/cut/paste; Ctrl+Z/Y undo/redo"),
-        Line::from("  Ctrl+S save; Ctrl+F search; F4/Ctrl+H replace literal"),
-        Line::from("  F6/Ctrl+Tab tree; [/] tabs; Ctrl+W close; Esc quit"),
+        Line::from("  Flechas mover · Mayús+flechas seleccionar · ratón clic y arrastrar"),
+        Line::from("  Ctrl+A todo · Ctrl+C/X/V copiar/cortar/pegar · Ctrl+Z/Y deshacer/rehacer"),
+        Line::from("  Ctrl+S guardar · Ctrl+F buscar · Ctrl+H reemplazar texto"),
+        Line::from("  Ctrl+←/→ saltar palabra · Ctrl+Backspace borrar palabra · Ctrl+W cerrar"),
         Line::from(""),
         Line::from(Span::styled(
-            "Press any key to close",
+            "Pulsa una tecla para cerrar · Escape en el editor sale de axysCode",
             Style::default().fg(Color::DarkGray),
         )),
     ];
@@ -335,7 +397,7 @@ fn render_file_info(frame: &mut Frame, area: Rect, info: &crate::fs_ops::FileInf
     };
     frame.render_widget(Clear, dialog);
     let block = Block::default()
-        .title(" Entry information ")
+        .title(" Información ")
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Cyan));
@@ -382,13 +444,13 @@ fn render_confirm_dialog(frame: &mut Frame, area: Rect, action: &PendingAction) 
     frame.render_widget(Clear, dialog);
 
     let (confirm_label, discard_label) = match action {
-        PendingAction::Quit => ("Save and quit", "Discard changes and quit"),
-        PendingAction::CloseEditor => ("Save and close", "Discard changes and close"),
-        PendingAction::OpenFile(_) => ("Save and open another", "Discard changes and open"),
+        PendingAction::Quit => ("Guardar y salir", "Descartar y salir"),
+        PendingAction::CloseEditor => ("Guardar y cerrar", "Descartar y cerrar"),
+        PendingAction::OpenFile(_) => ("Guardar y abrir", "Descartar y abrir"),
     };
 
     let block = Block::default()
-        .title(" Unsaved changes ")
+        .title(" Cambios sin guardar ")
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Yellow));
@@ -397,7 +459,7 @@ fn render_confirm_dialog(frame: &mut Frame, area: Rect, action: &PendingAction) 
 
     let msg = Paragraph::new(vec![
         Line::from(Span::styled(
-            "Do you want to save your changes before continuing?",
+            "¿Quieres guardar los cambios antes de continuar?",
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
@@ -422,7 +484,7 @@ fn render_confirm_dialog(frame: &mut Frame, area: Rect, action: &PendingAction) 
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("Cancel"),
+            Span::raw("Cancelar"),
         ]),
     ]);
     frame.render_widget(msg, inner);
@@ -439,15 +501,15 @@ fn render_prompt(frame: &mut Frame, area: Rect, app: &App, kind: &PromptKind) {
     };
     frame.render_widget(Clear, dialog);
     let title = match kind {
-        PromptKind::CreateFile => " Create file ",
-        PromptKind::CreateDirectory => " Create directory ",
-        PromptKind::Rename(_) => " Rename (new name) ",
-        PromptKind::Copy(_) => " Copy to path ",
-        PromptKind::Move(_) => " Move to directory ",
-        PromptKind::Filter => " Filter current directory ",
-        PromptKind::FindFiles => " Find name in directory tree ",
-        PromptKind::ReplaceFind => " Find text to replace ",
-        PromptKind::ReplaceWith => " Replace with ",
+        PromptKind::CreateFile => " Crear archivo ",
+        PromptKind::CreateDirectory => " Crear carpeta ",
+        PromptKind::Rename(_) => " Cambiar nombre ",
+        PromptKind::Copy(_) => " Copiar a ruta ",
+        PromptKind::Move(_) => " Mover a carpeta ",
+        PromptKind::Filter => " Filtrar carpeta ",
+        PromptKind::FindFiles => " Buscar nombre en carpetas ",
+        PromptKind::ReplaceFind => " Texto que quieres reemplazar ",
+        PromptKind::ReplaceWith => " Reemplazar por ",
     };
     let block = Block::default()
         .title(title)
@@ -471,15 +533,15 @@ fn render_delete_dialog(frame: &mut Frame, area: Rect, path: &std::path::Path) {
     };
     frame.render_widget(Clear, dialog);
     let block = Block::default()
-        .title(" Confirm deletion ")
+        .title(" Confirmar borrado ")
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Red));
     let inner = block.inner(dialog);
     frame.render_widget(block, dialog);
     let text = Paragraph::new(vec![
-        Line::from(format!("Delete {}?", path.display())),
-        Line::from("[Y] Delete    [N] Cancel"),
+        Line::from(format!("¿Borrar {}?", path.display())),
+        Line::from("[Y] Borrar    [N] Cancelar"),
     ]);
     frame.render_widget(text, inner);
 }

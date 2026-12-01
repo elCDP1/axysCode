@@ -1,0 +1,22 @@
+pkgname=axyscode
+pkgver=1.1.1
+pkgrel=1
+pkgdesc='Terminal file browser and friendly text editor'
+arch=('x86_64')
+url='https://github.com/elCDP1/axysCode'
+license=('MIT')
+depends=('gcc-libs')
+makedepends=('cargo')
+source=("axyscode::git+https://github.com/elCDP1/axysCode.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/axyscode"
+  cargo build --locked --offline --release
+}
+
+package() {
+  cd "$srcdir/axyscode"
+  install -Dm755 target/release/axyscode "$pkgdir/usr/bin/axyscode"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
