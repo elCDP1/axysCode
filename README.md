@@ -16,7 +16,7 @@ folder, while `cargo run -- /path/to/file.txt` opens that file in the editor.
 On CachyOS or Arch Linux, install the release package with `pacman -U`:
 
 ```bash
-sudo pacman -U axyscode-1.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U axyscode-1.1.2-1-x86_64.pkg.tar.zst
 ```
 
 ## Architecture

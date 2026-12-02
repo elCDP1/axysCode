@@ -1,13 +1,13 @@
 pkgbase = axyscode
 	pkgdesc = Terminal file browser and friendly text editor
-	pkgver = 1.1.1
+	pkgver = 1.1.2
 	pkgrel = 1
 	url = https://github.com/elCDP1/axysCode
 	arch = x86_64
 	license = MIT
 	makedepends = cargo
 	depends = gcc-libs
-	source = axyscode::git+https://github.com/elCDP1/axysCode.git#tag=v1.1.1
+	source = axyscode::git+https://github.com/elCDP1/axysCode.git#tag=v1.1.2
 	sha256sums = SKIP
 
 pkgname = axyscode

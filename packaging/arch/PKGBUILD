@@ -1,5 +1,5 @@
 pkgname=axyscode
-pkgver=1.1.1
+pkgver=1.1.2
 pkgrel=1
 pkgdesc='Terminal file browser and friendly text editor'
 arch=('x86_64')

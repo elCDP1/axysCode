@@ -33,6 +33,11 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Result<bool> {
     }
 }
 
+pub fn cancel_mouse_drag(app: &mut App) {
+    restore_dragged_text(app);
+    app.mouse_dragging = false;
+}
+
 pub fn sync_viewport_for_screen(app: &mut App, screen: Rect) {
     let areas = crate::ui::areas(screen, app.editor.is_open());
     if let Some(editor_area) = areas.editor {
@@ -41,8 +46,43 @@ pub fn sync_viewport_for_screen(app: &mut App, screen: Rect) {
     }
 }
 
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+
+    #[test]
+    fn resize_recalculates_viewport_from_current_editor_cursor() {
+        let root = std::env::temp_dir().join(format!("axyscode-resize-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("long.txt");
+        std::fs::write(
+            &path,
+            (0..80).map(|i| format!("line {i}\n")).collect::<String>(),
+        )
+        .unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(path).unwrap();
+        app.focus = Focus::Editor;
+        app.editor
+            .buf_mut()
+            .unwrap()
+            .textarea
+            .move_cursor(CursorMove::Jump(60, 0));
+
+        sync_viewport_for_screen(&mut app, Rect::new(0, 0, 80, 14));
+
+        assert!(app.editor_viewport.0 > 0);
+        let compact_viewport = app.editor_viewport.0;
+        sync_viewport_for_screen(&mut app, Rect::new(0, 0, 80, 40));
+        assert!(app.editor_viewport.0 <= compact_viewport);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 pub fn handle_mouse(app: &mut App, mouse: MouseEvent, screen: Rect) -> Result<()> {
     if !matches!(app.mode, AppMode::Normal | AppMode::Search) {
+        cancel_mouse_drag(app);
         return Ok(());
     }
     app.status_msg = None;
@@ -1031,6 +1071,48 @@ mod tests {
         let buffer = app.editor.buf_mut().unwrap();
         buffer.textarea.copy();
         assert_eq!(buffer.textarea.yank_text(), "hello");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_mouse_move_restores_temporarily_cut_text() {
+        let root = root();
+        let file = root.join("note.txt");
+        fs::write(&file, "hello world").unwrap();
+        let mut app = App::new(root.clone()).unwrap();
+        app.editor.open_file(file).unwrap();
+        app.focus = Focus::Editor;
+        let screen = Rect::new(0, 0, 100, 30);
+        let areas = crate::ui::areas(screen, true);
+        let text = crate::ui::editor_text_area(areas.editor.unwrap(), false);
+        let start = text.x + 3;
+        let y = text.y;
+        for column in [start, start + 5] {
+            let buffer = app.editor.buf_mut().unwrap();
+            buffer
+                .textarea
+                .move_cursor(CursorMove::Jump(0, column - start));
+            if column == start {
+                buffer.textarea.start_selection();
+            }
+        }
+        handle_mouse(
+            &mut app,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: start + 2,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            },
+            screen,
+        )
+        .unwrap();
+        assert_eq!(app.editor.buf().unwrap().textarea.lines(), &[" world"]);
+
+        cancel_mouse_drag(&mut app);
+
+        assert_eq!(app.editor.buf().unwrap().textarea.lines(), &["hello world"]);
+        assert!(!app.mouse_dragging);
         fs::remove_dir_all(root).unwrap();
     }
 

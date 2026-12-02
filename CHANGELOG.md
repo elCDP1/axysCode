@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.2
+
+- Sincroniza el área visible del editor tras redimensionar la terminal para que el ratón siga apuntando a las líneas correctas.
+- Restaura el texto seleccionado si una acción de teclado cambia de modo mientras se arrastra una selección con el ratón.
+- Añadidas pruebas para el redimensionado del editor y la cancelación segura del movimiento de texto.
+
 ## v1.1.1
 
 - Añadida cabecera de marca y barra visible con guardar, copiar, cortar, pegar, deshacer, rehacer y buscar.

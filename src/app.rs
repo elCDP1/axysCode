@@ -85,6 +85,9 @@ impl App {
                         continue;
                     }
                     let quit = input::handle_key(self, key)?;
+                    if !matches!(self.mode, AppMode::Normal | AppMode::Search) {
+                        input::cancel_mouse_drag(self);
+                    }
                     let size = terminal.size()?;
                     input::sync_viewport_for_screen(self, Rect::new(0, 0, size.width, size.height));
                     if quit {
@@ -95,7 +98,10 @@ impl App {
                     let size = terminal.size()?;
                     input::handle_mouse(self, mouse, Rect::new(0, 0, size.width, size.height))?;
                 }
-                Event::Resize(_, _) => {}
+                Event::Resize(_, _) => {
+                    let size = terminal.size()?;
+                    input::sync_viewport_for_screen(self, Rect::new(0, 0, size.width, size.height));
+                }
                 _ => {}
             }
         }

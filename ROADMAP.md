@@ -1,5 +1,10 @@
 # Roadmap de axysCode
 
+## Entregado en v1.1.2
+
+- Sincronización del área visible del editor tras cambios de tamaño de terminal.
+- Recuperación segura del texto al cancelar una operación de arrastre con el ratón.
+
 ## Entregado en v1.1.1
 
 - Interfaz con marca y atajos principales visibles bajo el editor; funciones avanzadas en `?`.
